@@ -1,0 +1,64 @@
+name: Auto Release
+
+# 每次推送到 main 都跑一遍：脚本会检查当前版本对应的 Release 是否已存在，
+# 已存在则直接跳过；不存在才编译、建 tag、发 Release。
+# 因此「改 Cargo.toml 版本号 -> 推送」就会自动发布新版本，
+# 而只改代码 / 文档的推送不会重复发版。
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version from Cargo.toml
+        id: version
+        shell: bash
+        run: |
+          ver=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')
+          if [ -z "$ver" ]; then
+            echo "::error::Failed to read version from Cargo.toml"
+            exit 1
+          fi
+          echo "value=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+          echo "Version: $ver (tag: v$ver)"
+
+      - name: Skip if release already exists
+        id: check
+        shell: bash
+        run: |
+          if gh release view "${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${{ steps.version.outputs.tag }} already exists, skipping."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust
+        if: steps.check.outputs.skip == 'false'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release
+        if: steps.check.outputs.skip == 'false'
+        run: cargo build --release
+
+      - name: Create GitHub Release
+        if: steps.check.outputs.skip == 'false'
+        shell: bash
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" \
+            --title "AI 娘 · 定时提醒 ${{ steps.version.outputs.tag }}" \
+            --generate-notes \
+            target/release/ai_reminder.exe
+          echo "Release ${{ steps.version.outputs.tag }} created with exe attached."
