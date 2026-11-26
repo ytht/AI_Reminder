@@ -1,0 +1,23 @@
+# 构建产物与分发包（本地生成，不要提交）
+/target/
+/dist/
+
+# 运行时数据：提醒条目与个人设置，含用户隐私，绝不提交
+*.dat
+*.dat.bak
+
+# 调试截图、辅助脚本与临时文件
+*.png
+*.log
+*.bak
+capture.py
+
+# 本地工具数据（工作日志、个人偏好等）
+/.workbuddy/
+
+# 编辑器 / 操作系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
