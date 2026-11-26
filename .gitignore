@@ -8,6 +8,8 @@
 
 # 调试截图、辅助脚本与临时文件
 *.png
+# README 中展示的软件截图，需要一并提交
+!other_img/*.png
 *.log
 *.bak
 capture.py
