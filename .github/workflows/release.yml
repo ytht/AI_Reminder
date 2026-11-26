@@ -38,9 +38,11 @@ jobs:
         id: check
         shell: bash
         run: |
-          if gh release view "${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+          TAG="${{ steps.version.outputs.tag }}"
+          # 按 tag 精确查 release（含 draft），比 gh release view 更可靠
+          if gh api --silent "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Release ${{ steps.version.outputs.tag }} already exists, skipping."
+            echo "Release $TAG already exists, skipping."
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -57,8 +59,16 @@ jobs:
         if: steps.check.outputs.skip == 'false'
         shell: bash
         run: |
-          gh release create "${{ steps.version.outputs.tag }}" \
-            --title "AI 娘 · 定时提醒 ${{ steps.version.outputs.tag }}" \
+          TAG="${{ steps.version.outputs.tag }}"
+          # 兜底：若判重后 release 被并发创建，视为成功而非报错
+          if gh release create "$TAG" \
+            --title "AI 娘 · 定时提醒 $TAG" \
             --generate-notes \
-            target/release/ai_reminder.exe
-          echo "Release ${{ steps.version.outputs.tag }} created with exe attached."
+            target/release/ai_reminder.exe; then
+            echo "Release $TAG created with exe attached."
+          elif gh api --silent "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; treating as success."
+          else
+            echo "::error::Failed to create release $TAG"
+            exit 1
+          fi
