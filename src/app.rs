@@ -95,6 +95,8 @@ pub struct App {
     pub about_hwnd: HWND,
     pub about_parent: HWND,
     pub about_hover: bool,
+    /// 关于窗口里的 GitHub 链接是否处于悬停状态
+    pub about_link_hover: bool,
     pub last_rotate: i64,
     pub rng: u64,
     pub icon: HICON,
@@ -177,6 +179,7 @@ impl App {
             about_hwnd: std::ptr::null_mut(),
             about_parent: std::ptr::null_mut(),
             about_hover: false,
+            about_link_hover: false,
             last_rotate: now(),
             rng: seed_rng(),
         };

@@ -1,19 +1,26 @@
-// 关于窗口：显示版本号与基本信息
+// 关于窗口：显示版本号、基本信息与项目地址
 use crate::app::app;
 use crate::gfx::{button, text, vertical_gradient};
 use crate::util::{mouse_x, mouse_y, null, pt_in, rc, rgb, wide};
 use crate::version::VERSION;
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const SW: i32 = 420;
-const SH: i32 = 344;
+const SH: i32 = 404;
 const PAD: i32 = 24;
+const GITHUB_URL: &str = "https://github.com/ytht/AI_Reminder";
 
 fn btn_close() -> RECT {
-    rc(160, 240, 260, 274)
+    rc(160, 310, 260, 344)
+}
+
+/// GitHub 链接的命中区域，整行都可点击
+fn link_rect() -> RECT {
+    rc(PAD, 246, SW - PAD, 276)
 }
 
 fn paint(a: &crate::app::App, dst: HDC, w: i32, h: i32) {
@@ -51,6 +58,33 @@ fn paint(a: &crate::app::App, dst: HDC, w: i32, h: i32) {
             rgb(96, 112, 142),
             DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX,
         );
+
+        // GitHub 链接：蓝色下划线文字，悬停变亮，点击用默认浏览器打开
+        let url = wide(GITHUB_URL);
+        let old_font = SelectObject(hdc, a.fonts.small as HGDIOBJ);
+        let mut extent = SIZE { cx: 0, cy: 0 };
+        GetTextExtentPoint32W(hdc, url.as_ptr(), (url.len() - 1) as i32, &mut extent);
+        SelectObject(hdc, old_font);
+        let link_color = if a.about_link_hover {
+            rgb(96, 140, 255)
+        } else {
+            rgb(79, 124, 247)
+        };
+        text(
+            hdc,
+            GITHUB_URL,
+            &link_rect(),
+            a.fonts.small,
+            link_color,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let underline = if a.about_link_hover {
+            a.brushes.accent_hover
+        } else {
+            a.brushes.accent
+        };
+        line_rect_alias(hdc, &rc(PAD, 270, PAD + extent.cx, 271), underline);
+
         button(a, hdc, &btn_close(), "关闭", 1, a.about_hover);
 
         BitBlt(dst, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
@@ -63,6 +97,20 @@ fn paint(a: &crate::app::App, dst: HDC, w: i32, h: i32) {
 // 避免与 gfx::line_rect 命名重复的小封装
 unsafe fn line_rect_alias(hdc: HDC, r: &RECT, brush: HBRUSH) {
     FillRect(hdc, r, brush);
+}
+
+/// 用系统默认浏览器打开项目主页
+unsafe fn open_github() {
+    let op = wide("open");
+    let url = wide(GITHUB_URL);
+    ShellExecuteW(
+        null(),
+        op.as_ptr(),
+        url.as_ptr(),
+        std::ptr::null(),
+        std::ptr::null(),
+        SW_SHOWNORMAL,
+    );
 }
 
 pub fn register(hinst: HINSTANCE) {
@@ -112,6 +160,7 @@ pub fn open(parent: HWND) {
         a.about_hwnd = hwnd;
         a.about_parent = parent;
         a.about_hover = false;
+        a.about_link_hover = false;
     }
     unsafe {
         EnableWindow(parent, 0);
@@ -135,6 +184,7 @@ fn close() {
     a.about_hwnd = null();
     a.about_parent = null();
     a.about_hover = false;
+    a.about_link_hover = false;
     if !a.hwnd.is_null() {
         unsafe { SetForegroundWindow(a.hwnd) };
     }
@@ -159,17 +209,29 @@ pub unsafe extern "system" fn proc(
         WM_ERASEBKGND => 1,
         WM_MOUSEMOVE => {
             let (x, y) = (mouse_x(lp), mouse_y(lp));
-            let hot = pt_in(&btn_close(), x, y);
-            if app().about_hover != hot {
-                app().about_hover = hot;
+            let hot_close = pt_in(&btn_close(), x, y);
+            let hot_link = pt_in(&link_rect(), x, y);
+            let a = app();
+            if a.about_hover != hot_close || a.about_link_hover != hot_link {
+                a.about_hover = hot_close;
+                a.about_link_hover = hot_link;
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
+        }
+        WM_SETCURSOR => {
+            if app().about_link_hover {
+                SetCursor(LoadCursorW(null(), IDC_HAND));
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_LBUTTONUP => {
             let (x, y) = (mouse_x(lp), mouse_y(lp));
             if pt_in(&btn_close(), x, y) {
                 close();
+            } else if pt_in(&link_rect(), x, y) {
+                open_github();
             }
             0
         }
