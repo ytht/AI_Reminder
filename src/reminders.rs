@@ -179,9 +179,6 @@ impl Store {
                     return Err("日期超出范围".into());
                 }
                 let due = days_from_civil(y, mo, d) * 86400 + h as i64 * 3600 + m as i64 * 60;
-                if due <= t {
-                    return Err("这个时间已经过去啦，换个未来的时间吧".into());
-                }
                 (
                     ONCE,
                     due,
@@ -215,15 +212,22 @@ impl Store {
             }
             _ => return Err("未知的提醒类型".into()),
         };
-        // 周期提醒：如果今天的这一刻已经过去，就当今天已经触发过，避免刚添加就弹窗。
+        // 新增提醒时，如果设定的触发时刻在今天且已经过去，就当作已触发过，
+        // 避免刚添加就弹出提醒窗口：周期提醒留到下一个周期，一次提醒则不再弹。
         let mut last = 0i64;
-        if kind == DAILY || kind == WEEKLY {
-            let due_today = today_zero(t) + due.rem_euclid(86400);
-            let today_matches = kind == DAILY || weekday_of(t) == weekly_index(due);
-            if today_matches && t >= due_today {
-                last = due_today;
+        match kind {
+            DAILY | WEEKLY => {
+                let due_today = today_zero(t) + due.rem_euclid(86400);
+                let today_matches = kind == DAILY || weekday_of(t) == weekly_index(due);
+                if today_matches && t >= due_today {
+                    last = due_today;
+                }
             }
+            // 指定日期时间（mode 1）填了今天已过去的时刻；倒计时的 due 必定在未来。
+            ONCE if mode == 1 && t >= due => last = due,
+            _ => {}
         }
+        let skipped = last > 0;
         let id = self.next_id;
         self.next_id += 1;
         self.items.push(Reminder {
@@ -236,7 +240,11 @@ impl Store {
         });
         self.items.sort_by_key(|r| (r.kind, r.due));
         self.save();
-        Ok(label)
+        if skipped {
+            Ok(format!("{}（今天的时间已过，已跳过）", label))
+        } else {
+            Ok(label)
+        }
     }
 
     pub fn remove(&mut self, idx: usize) {
@@ -260,7 +268,7 @@ impl Store {
                     r.last = due_today;
                     fired.push(r.text.clone());
                 }
-            } else if t >= r.due {
+            } else if t >= r.due && r.last < r.due {
                 fired.push(r.text.clone());
                 gone.push(i);
             }

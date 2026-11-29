@@ -101,7 +101,7 @@ unsafe fn paint(a: &App, dst: HDC, w: i32, h: i32) {
     );
     text(
         hdc,
-        "到点弹窗提醒 · 关窗自动缩到任务栏",
+        "到点弹窗提醒",
         &rc(PAD, 50, 540, 78),
         a.fonts.small,
         rgb(126, 140, 168),
