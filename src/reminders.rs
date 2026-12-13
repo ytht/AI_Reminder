@@ -9,7 +9,7 @@ pub const WEEKLY: u8 = 2;
 pub const TYPE_LABELS: [&str; 10] = [
     "每天重复",
     "指定日期时间",
-    "倒计时（分钟）",
+    "倒计时（秒）",
     "每周一",
     "每周二",
     "每周三",
@@ -133,7 +133,7 @@ impl Store {
         let _ = std::fs::write(&self.path, out);
     }
 
-    /// mode: 0=每天, 1=指定日期时间, 2=倒计时(分钟), 3..9=每周一..每周日
+    /// mode: 0=每天, 1=指定日期时间, 2=倒计时(秒), 3..9=每周一..每周日
     pub fn add_from_input(&mut self, mode: usize, time_str: &str, text: &str) -> Result<String, String> {
         let t = now();
         let txt = sanitize(text.trim());
@@ -189,15 +189,16 @@ impl Store {
                 let n = time_str
                     .trim()
                     .parse::<i64>()
-                    .map_err(|_| "倒计时请填分钟数，例如 25")?;
-                if !(1..=10080).contains(&n) {
-                    return Err("分钟数请在 1 ~ 10080 之间".into());
+                    .map_err(|_| "倒计时请填秒数，例如 60")?;
+                // 原上限 10080 分钟 = 7 天，换算成秒保持同等最长时长。
+                if !(1..=604800).contains(&n) {
+                    return Err("秒数请在 1 ~ 604800 之间".into());
                 }
-                let due = t + n * 60;
+                let due = t + n;
                 (
                     ONCE,
                     due,
-                    format!("{} 分钟后 · {}", n, clock_text(due)),
+                    format!("{} 秒后 · {}", n, clock_text(due)),
                 )
             }
             m if (3..=9).contains(&m) => {
@@ -303,7 +304,7 @@ pub fn time_hint(mode: usize) -> &'static str {
     match mode {
         0 | 3..=9 => "时间  HH:MM",
         1 => "时间  YYYY-MM-DD HH:MM",
-        2 => "分钟数",
+        2 => "秒数",
         _ => "时间",
     }
 }
@@ -315,7 +316,7 @@ pub fn time_example(mode: usize) -> String {
             let (y, m, d) = civil_from_days((now() + 86400).div_euclid(86400));
             format!("{:04}-{:02}-{:02} 09:00", y, m, d)
         }
-        2 => "25".to_string(),
+        2 => "60".to_string(),
         _ => String::new(),
     }
 }

@@ -452,7 +452,7 @@ fn handle_command(hwnd: HWND, id: u32) {
         ID_ABOUT => crate::about::open(hwnd),
         ID_QUICK => {
             let a = app();
-            let _ = a.store.add_from_input(2, "1", "快捷提醒：1 分钟到啦");
+            let _ = a.store.add_from_input(2, "60", "快捷提醒：1 分钟到啦");
             a.status = "已添加一条 1 分钟后的提醒".to_string();
             unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
         }
@@ -534,7 +534,7 @@ pub unsafe extern "system" fn main_proc(
                 a.status = match a.mode {
                     0 => "每天重复：填 HH:MM，例如 09:30".to_string(),
                     1 => "指定日期时间：填 YYYY-MM-DD HH:MM".to_string(),
-                    2 => "倒计时：填分钟数，例如 25".to_string(),
+                    2 => "倒计时：填秒数，例如 60".to_string(),
                     m => format!(
                         "{}：填 HH:MM，例如 09:30",
                         TYPE_LABELS.get(m).copied().unwrap_or("每周提醒")
