@@ -18,25 +18,21 @@ pub unsafe fn text(hdc: HDC, s: &str, r: &RECT, font: HFONT, color: u32, flags: 
     SetBkMode(hdc, TRANSPARENT as i32);
     SetTextColor(hdc, color);
     let mut rr = *r;
-    DrawTextW(hdc, w.as_ptr(), -1, &mut rr, flags);
+    // 统一按字面绘制，避免提醒内容里的 & 被当成助记符吃掉
+    DrawTextW(hdc, w.as_ptr(), -1, &mut rr, flags | DT_NOPREFIX);
     SelectObject(hdc, old);
 }
 
 pub unsafe fn line_rect(hdc: HDC, r: &RECT, brush: HBRUSH) {
-    let rr = rc(r.left, r.top, r.right, r.bottom);
-    FillRect(hdc, &rr, brush);
+    FillRect(hdc, r, brush);
 }
 
-/// kind: 0 次要按钮，1 主按钮，2 危险/删除按钮
+/// kind: 0 次要按钮，1 主按钮
 pub unsafe fn button(a: &App, hdc: HDC, r: &RECT, label: &str, kind: u8, hot: bool) {
     let (fill, fg) = match kind {
         1 => (
             if hot { a.brushes.accent_hover } else { a.brushes.accent },
             rgb(255, 255, 255),
-        ),
-        2 => (
-            if hot { a.brushes.orange } else { a.brushes.soft },
-            rgb(196, 96, 62),
         ),
         _ => (
             if hot { a.brushes.card_sel } else { a.brushes.soft },

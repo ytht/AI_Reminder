@@ -61,20 +61,30 @@ fn del_rect(r: &RECT) -> RECT {
     rc(r.right - 46, r.top + 10, r.right - 12, r.top + 46)
 }
 
-unsafe fn paint(a: &App, dst: HDC, w: i32, h: i32) {
+/// 重建或复用主窗口静态背景（渐变 + 柔光底板 + 立绘），只在尺寸或立绘变化时重画。
+unsafe fn ensure_bg(a: &mut App, w: i32, h: i32) {
+    if let Some(c) = &a.bg_cache {
+        if c.w == w && c.h == h && c.char_index == a.char_index {
+            return;
+        }
+    }
+    if let Some(c) = a.bg_cache.take() {
+        DeleteObject(c.bmp as HGDIOBJ);
+    }
+    let screen = GetDC(null());
+    let dc = CreateCompatibleDC(screen);
+    let bmp = CreateCompatibleBitmap(screen, w, h);
+    ReleaseDC(null(), screen);
+    if bmp.is_null() {
+        DeleteDC(dc);
+        return;
+    }
+    let old = SelectObject(dc, bmp as HGDIOBJ);
     let l = layout(w, h);
-
-    // 双缓冲，避免列表刷新时闪烁
-    let mem = CreateCompatibleDC(dst);
-    let bmp = CreateCompatibleBitmap(dst, w, h);
-    let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
-    let hdc = mem;
-
-    vertical_gradient(hdc, w, h, (250, 252, 255), (231, 238, 252));
-
+    vertical_gradient(dc, w, h, (250, 252, 255), (231, 238, 252));
     // 立绘背后的柔光底板
     fill_round(
-        hdc,
+        dc,
         &rc(l.char_area.left - 8, 78, w - 8, h - 72),
         a.brushes.soft,
         40,
@@ -82,12 +92,37 @@ unsafe fn paint(a: &App, dst: HDC, w: i32, h: i32) {
     if let Some(img) = &a.img {
         let aw = l.char_area.right - l.char_area.left;
         let ah = l.char_area.bottom - l.char_area.top;
-        let scale = (ah as f32 / img.h as f32).min(aw as f32 / img.w as f32);
-        let dw = (img.w as f32 * scale) as i32;
-        let dh = (img.h as f32 * scale) as i32;
+        let iw = img.w.max(1) as f32;
+        let ih = img.h.max(1) as f32;
+        let scale = (ah as f32 / ih).min(aw as f32 / iw);
+        let dw = (iw * scale) as i32;
+        let dh = (ih * scale) as i32;
         let dx = l.char_area.left + (aw - dw) / 2;
         let dy = l.char_area.top + (ah - dh);
-        img.blend(hdc, dx, dy, dw, dh, 155);
+        img.blend(dc, dx, dy, dw, dh, 155);
+    }
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    a.bg_cache = Some(BgCache { bmp, w, h, char_index: a.char_index });
+}
+
+unsafe fn paint(a: &mut App, dst: HDC, w: i32, h: i32) {
+    let l = layout(w, h);
+    ensure_bg(a, w, h);
+
+    // 双缓冲，避免列表刷新时闪烁
+    let mem = CreateCompatibleDC(dst);
+    let bmp = CreateCompatibleBitmap(dst, w, h);
+    let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
+    let hdc = mem;
+
+    // 直接贴缓存的静态背景，省去每次重绘都重新画渐变和立绘
+    if let Some(bg) = &a.bg_cache {
+        let bdc = CreateCompatibleDC(hdc);
+        let oldb = SelectObject(bdc, bg.bmp as HGDIOBJ);
+        BitBlt(hdc, 0, 0, w, h, bdc, 0, 0, SRCCOPY);
+        SelectObject(bdc, oldb);
+        DeleteDC(bdc);
     }
 
     // 顶部标题
@@ -259,6 +294,23 @@ unsafe fn paint(a: &App, dst: HDC, w: i32, h: i32) {
     SelectObject(hdc, old_bmp);
     DeleteObject(bmp as HGDIOBJ);
     DeleteDC(hdc);
+}
+
+/// 列表条目增减后修正滚动位置与选中项，避免列表空白或"删除选中"删错条目。
+fn clamp_view(a: &mut App) {
+    let mut cr: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetClientRect(a.hwnd, &mut cr) };
+    let l = layout(cr.right, cr.bottom);
+    let rows = ((l.list.bottom - l.list.top) / (ITEM_H + GAP)).max(1) as usize;
+    let max_scroll = a.store.items.len().saturating_sub(rows);
+    if a.scroll > max_scroll {
+        a.scroll = max_scroll;
+    }
+    if let Some(i) = a.selected {
+        if i >= a.store.items.len() {
+            a.selected = None;
+        }
+    }
 }
 
 /// 按实际条目数撑开下拉列表，让所有选项一次全部可见。
@@ -437,6 +489,7 @@ fn do_delete(a: &mut App, hwnd: HWND) {
     if let Some(i) = a.selected {
         a.store.remove(i);
         a.selected = None;
+        clamp_view(a);
         a.status = "已删除一条提醒".to_string();
         unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
     } else {
@@ -452,18 +505,29 @@ fn handle_command(hwnd: HWND, id: u32) {
         ID_ABOUT => crate::about::open(hwnd),
         ID_QUICK => {
             let a = app();
-            let _ = a.store.add_from_input(2, "60", "快捷提醒：1 分钟到啦");
-            a.status = "已添加一条 1 分钟后的提醒".to_string();
+            a.status = match a.store.add_from_input(2, "60", "快捷提醒：1 分钟到啦") {
+                Ok(label) => format!("已添加：{}", label),
+                Err(e) => format!("× {}", e),
+            };
             unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
         }
         ID_PAUSE => {
             let a = app();
             a.paused = !a.paused;
-            a.status = if a.paused {
-                "提醒已暂停，右键托盘可以恢复".to_string()
+            if a.paused {
+                a.status = "提醒已暂停，右键托盘可以恢复".to_string();
             } else {
-                "提醒已恢复".to_string()
-            };
+                // 暂停期间已过期的提醒不再补弹：周期提醒静默到下一周期，过期的一次性提醒移除
+                let skipped = a.store.skip_overdue_once(now());
+                a.status = if skipped > 0 {
+                    format!("提醒已恢复（暂停期间过期的 {} 条一次性提醒已跳过）", skipped)
+                } else {
+                    "提醒已恢复".to_string()
+                };
+                clamp_view(a);
+            }
+            a.settings.paused = a.paused;
+            let _ = a.settings.save(&a.chars);
             unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
         }
         ID_EXIT => unsafe {
@@ -490,6 +554,13 @@ pub unsafe extern "system" fn main_proc(
     wp: WPARAM,
     lp: LPARAM,
 ) -> LRESULT {
+    if msg == tray::taskbar_created_msg() {
+        // Explorer 重启后重新添加托盘图标
+        let a = app();
+        a.tray_added = false;
+        tray::add(a);
+        return 0;
+    }
     match msg {
         WM_CREATE => {
             let a = app();
@@ -514,7 +585,7 @@ pub unsafe extern "system" fn main_proc(
             let hdc = wp as HDC; // 该消息的 wparam 是控件 DC
             SetBkColor(hdc, rgb(255, 255, 255));
             SetTextColor(hdc, rgb(44, 60, 92));
-            a.brushes.white as isize
+            a.brushes.card as isize
         }
         WM_COMMAND => {
             let code = ((wp >> 16) & 0xffff) as u32;
@@ -567,13 +638,15 @@ pub unsafe extern "system" fn main_proc(
                 h = 2;
             } else if pt_in(&l.list, x, y) {
                 let row = (y - l.list.top) / (ITEM_H + GAP);
-                let idx = a.scroll + row as usize;
-                if idx < a.store.items.len() && row >= 0 {
-                    let r = item_rect(&l, row as usize);
-                    if y <= r.bottom && pt_in(&del_rect(&r), x, y) {
-                        h = 200 + idx as i32;
-                    } else if y <= r.bottom {
-                        h = 100 + idx as i32;
+                if row >= 0 {
+                    let idx = a.scroll + row as usize;
+                    if idx < a.store.items.len() {
+                        let r = item_rect(&l, row as usize);
+                        if y <= r.bottom && pt_in(&del_rect(&r), x, y) {
+                            h = 200 + idx as i32;
+                        } else if y <= r.bottom {
+                            h = 100 + idx as i32;
+                        }
                     }
                 }
             }
@@ -598,19 +671,22 @@ pub unsafe extern "system" fn main_proc(
                 tray::balloon(hwnd, "已最小化到托盘", "双击托盘图标可以重新打开哦");
             } else if pt_in(&l.list, x, y) {
                 let row = (y - l.list.top) / (ITEM_H + GAP);
-                let idx = a.scroll + row as usize;
-                if idx < a.store.items.len() && row >= 0 {
-                    let r = item_rect(&l, row as usize);
-                    if y <= r.bottom {
-                        if pt_in(&del_rect(&r), x, y) {
-                            a.store.remove(idx);
-                            a.selected = None;
-                            a.status = "已删除一条提醒".to_string();
-                        } else {
-                            a.selected = Some(idx);
-                            a.status = "已选中，点击「删除选中」或右侧 × 可删除".to_string();
+                if row >= 0 {
+                    let idx = a.scroll + row as usize;
+                    if idx < a.store.items.len() {
+                        let r = item_rect(&l, row as usize);
+                        if y <= r.bottom {
+                            if pt_in(&del_rect(&r), x, y) {
+                                a.store.remove(idx);
+                                a.selected = None;
+                                a.status = "已删除一条提醒".to_string();
+                            } else {
+                                a.selected = Some(idx);
+                                a.status = "已选中，点击「删除选中」或右侧 × 可删除".to_string();
+                            }
+                            clamp_view(a);
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
                         }
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
                 }
             }
@@ -619,8 +695,13 @@ pub unsafe extern "system" fn main_proc(
         WM_MOUSEWHEEL => {
             let delta = ((wp >> 16) & 0xffff) as i16 as i32;
             let a = app();
+            let mut cr: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut cr);
+            let l = layout(cr.right, cr.bottom);
+            let rows = ((l.list.bottom - l.list.top) / (ITEM_H + GAP)).max(1) as usize;
+            let max_scroll = a.store.items.len().saturating_sub(rows);
             if delta < 0 {
-                a.scroll = (a.scroll + 1).min(a.store.items.len().saturating_sub(1));
+                a.scroll = (a.scroll + 1).min(max_scroll);
             } else if delta > 0 {
                 a.scroll = a.scroll.saturating_sub(1);
             }
@@ -634,7 +715,15 @@ pub unsafe extern "system" fn main_proc(
                     if a.paused {
                         Vec::new()
                     } else {
-                        a.store.tick(now())
+                        // 记住选中条目的 id，tick 删除一次性提醒后按 id 重新定位
+                        let sel_id = a.selected.and_then(|i| a.store.items.get(i)).map(|r| r.id);
+                        let f = a.store.tick(now());
+                        if !f.is_empty() {
+                            a.selected = sel_id
+                                .and_then(|id| a.store.items.iter().position(|r| r.id == id));
+                            clamp_view(a);
+                        }
+                        f
                     }
                 };
                 if !fired.is_empty() {

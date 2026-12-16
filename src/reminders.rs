@@ -55,6 +55,22 @@ pub struct Store {
     path: PathBuf,
 }
 
+/// 某年某月的实际天数（含闰年判断），用于校验"指定日期时间"。
+fn days_in_month(y: i32, m: i32) -> i32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 fn parse_hhmm(s: &str) -> Option<(i32, i32)> {
     let p: Vec<&str> = s.trim().split(':').collect();
     if p.len() != 2 {
@@ -96,28 +112,50 @@ impl Store {
             }
         }
         let mut s = Store { items, next_id, path };
-        s.quiet_past_repeats(now());
+        if s.quiet_past(now()) {
+            let _ = s.save();
+        }
         s
     }
 
-    /// 启动时不要因为"今天这个周期的提醒时刻已经过了"而立刻弹窗。
-    fn quiet_past_repeats(&mut self, t: i64) {
+    /// 启动或从暂停恢复时，不要因为"今天这个周期的提醒时刻已经过了"而立刻弹窗。
+    /// 返回是否有条目被更新。
+    pub fn quiet_past(&mut self, t: i64) -> bool {
         let z = today_zero(t);
         let wd = weekday_of(t);
+        let mut changed = false;
         for r in self.items.iter_mut() {
-            if (r.kind == DAILY || r.kind == WEEKLY) && r.last == 0 {
+            if r.kind == DAILY || r.kind == WEEKLY {
                 if r.kind == WEEKLY && weekly_index(r.due) != wd {
                     continue;
                 }
                 let due_today = z + r.due.rem_euclid(86400);
-                if t >= due_today {
+                if t >= due_today && r.last < due_today {
                     r.last = due_today;
+                    changed = true;
                 }
             }
         }
+        changed
     }
 
-    pub fn save(&self) {
+    /// 从暂停恢复时调用：跳过暂停期间已过期的提醒（周期提醒静默到下一周期，
+    /// 过期的一次性提醒直接移除）。返回被跳过的一次性提醒条数。
+    pub fn skip_overdue_once(&mut self, t: i64) -> usize {
+        let before = self.items.len();
+        self.items
+            .retain(|r| !(r.kind == ONCE && t >= r.due && r.last < r.due));
+        let skipped = before - self.items.len();
+        let quiet = self.quiet_past(t);
+        if skipped > 0 || quiet {
+            let _ = self.save();
+        }
+        skipped
+    }
+
+    /// 原子写入：先写临时文件再重命名，避免写入中途崩溃导致数据文件被截断。
+    /// 返回是否保存成功（程序目录无写权限时返回 false）。
+    pub fn save(&self) -> bool {
         let mut out = String::new();
         for r in &self.items {
             out.push_str(&format!(
@@ -130,7 +168,11 @@ impl Store {
                 sanitize(&r.text)
             ));
         }
-        let _ = std::fs::write(&self.path, out);
+        let tmp = self.path.with_extension("dat.tmp");
+        if std::fs::write(&tmp, out).is_err() {
+            return false;
+        }
+        std::fs::rename(&tmp, &self.path).is_ok()
     }
 
     /// mode: 0=每天, 1=指定日期时间, 2=倒计时(秒), 3..9=每周一..每周日
@@ -175,7 +217,7 @@ impl Store {
                 } else {
                     return Err("日期格式不对".into());
                 };
-                if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || y < 2000 || y > 2200 {
+                if y < 2000 || y > 2200 || !(1..=12).contains(&mo) || d < 1 || d > days_in_month(y, mo) {
                     return Err("日期超出范围".into());
                 }
                 let due = days_from_civil(y, mo, d) * 86400 + h as i64 * 3600 + m as i64 * 60;
@@ -240,18 +282,21 @@ impl Store {
             text,
         });
         self.items.sort_by_key(|r| (r.kind, r.due));
-        self.save();
-        if skipped {
-            Ok(format!("{}（今天的时间已过，已跳过）", label))
+        let saved = self.save();
+        let suffix = if !saved {
+            " · 保存失败，请检查程序目录写权限"
+        } else if skipped {
+            "（今天的时间已过，已跳过）"
         } else {
-            Ok(label)
-        }
+            ""
+        };
+        Ok(format!("{}{}", label, suffix))
     }
 
     pub fn remove(&mut self, idx: usize) {
         if idx < self.items.len() {
             self.items.remove(idx);
-            self.save();
+            let _ = self.save();
         }
     }
 
@@ -278,7 +323,7 @@ impl Store {
             self.items.remove(i);
         }
         if !fired.is_empty() {
-            self.save();
+            let _ = self.save();
         }
         fired
     }
@@ -296,7 +341,7 @@ impl Store {
             text: text.to_string(),
         });
         self.items.sort_by_key(|r| (r.kind, r.due));
-        self.save();
+        let _ = self.save();
     }
 }
 
@@ -318,5 +363,91 @@ pub fn time_example(mode: usize) -> String {
         }
         2 => "60".to_string(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(tag: &str, items: Vec<Reminder>) -> Store {
+        Store {
+            items,
+            next_id: 100,
+            path: std::env::temp_dir().join(format!("ai_reminder_test_{}.dat", tag)),
+        }
+    }
+
+    #[test]
+    fn days_in_month_handles_leap_years() {
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2000, 2), 29);
+        assert_eq!(days_in_month(1900, 2), 28);
+        assert_eq!(days_in_month(2026, 4), 30);
+        assert_eq!(days_in_month(2026, 12), 31);
+    }
+
+    #[test]
+    fn rejects_impossible_date() {
+        let mut s = mk("date", Vec::new());
+        assert!(s.add_from_input(1, "2026-02-31 09:00", "x").is_err());
+        assert!(s.add_from_input(1, "2026-02-28 09:00", "x").is_ok());
+        assert!(s.add_from_input(1, "2024-02-29 09:00", "x").is_ok());
+        assert!(s.add_from_input(1, "2026-02-29 09:00", "x").is_err());
+        let _ = std::fs::remove_file(&s.path);
+    }
+
+    #[test]
+    fn quiet_past_skips_today_even_with_old_last() {
+        let t = 20000 * 86400 + 10 * 3600; // 某天 10:00
+        let z = today_zero(t);
+        let due = 9 * 3600 + 30 * 60;
+        let mut s = mk(
+            "quiet",
+            vec![Reminder {
+                id: 1,
+                kind: DAILY,
+                due,
+                last: z - 86400 + due, // 昨天已触发
+                label: "每天 09:30".into(),
+                text: "x".into(),
+            }],
+        );
+        assert!(s.quiet_past(t));
+        assert_eq!(s.items[0].last, z + due);
+        let _ = std::fs::remove_file(&s.path);
+    }
+
+    #[test]
+    fn skip_overdue_once_removes_expired_once_only() {
+        let t = 20000 * 86400 + 10 * 3600;
+        let mut s = mk(
+            "skip",
+            vec![
+                Reminder { id: 1, kind: ONCE, due: t - 60, last: 0, label: "".into(), text: "过期".into() },
+                Reminder { id: 2, kind: ONCE, due: t + 60, last: 0, label: "".into(), text: "未来".into() },
+                Reminder { id: 3, kind: DAILY, due: 9 * 3600, last: 0, label: "".into(), text: "每天".into() },
+            ],
+        );
+        let skipped = s.skip_overdue_once(t);
+        assert_eq!(skipped, 1);
+        assert_eq!(s.items.len(), 2);
+        assert!(s.items.iter().all(|r| r.id != 1));
+        assert_eq!(s.items.iter().find(|r| r.id == 3).unwrap().last, today_zero(t) + 9 * 3600);
+        let _ = std::fs::remove_file(&s.path);
+    }
+
+    #[test]
+    fn tick_fires_once_and_removes_it() {
+        let t = 20000 * 86400 + 10 * 3600;
+        let mut s = mk(
+            "tick",
+            vec![Reminder { id: 1, kind: ONCE, due: t - 1, last: 0, label: "".into(), text: "一次".into() }],
+        );
+        let fired = s.tick(t);
+        assert_eq!(fired, vec!["一次".to_string()]);
+        assert!(s.items.is_empty());
+        let _ = std::fs::remove_file(&s.path);
     }
 }

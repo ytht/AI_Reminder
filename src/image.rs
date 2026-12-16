@@ -7,8 +7,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/characters.bin"));
 
 pub struct Character {
-    #[allow(dead_code)]
-    pub name: String,
     pub display: String,
     pub w: u32,
     pub h: u32,
@@ -75,6 +73,9 @@ pub fn load_characters() -> Vec<Character> {
         }
         let nl = u16::from_le_bytes(BLOB[p..p + 2].try_into().unwrap()) as usize;
         p += 2;
+        if p + nl + 12 > BLOB.len() {
+            break;
+        }
         let name = String::from_utf8_lossy(&BLOB[p..p + nl]).into_owned();
         p += nl;
         let w = u32::from_le_bytes(BLOB[p..p + 4].try_into().unwrap());
@@ -90,7 +91,6 @@ pub fn load_characters() -> Vec<Character> {
         p += dl;
         out.push(Character {
             display: pretty(&name),
-            name,
             w,
             h,
             data,

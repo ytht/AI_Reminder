@@ -33,6 +33,8 @@ pub struct Settings {
     /// 0 = 顺序轮换，1 = 随机轮换
     pub mode: u8,
     pub minutes: i32,
+    /// 提醒是否处于暂停状态（持久化，重启后保持）
+    pub paused: bool,
 }
 
 impl Settings {
@@ -47,6 +49,7 @@ impl Settings {
             rotate: false,
             mode: 0,
             minutes: 5,
+            paused: false,
         };
         if n == 0 {
             return out;
@@ -83,6 +86,7 @@ impl Settings {
                 "rotate" => out.rotate = v.trim() == "1",
                 "mode" => out.mode = v.trim().parse::<u8>().unwrap_or(0).min(1),
                 "minutes" => out.minutes = v.trim().parse::<i32>().unwrap_or(5).clamp(1, 1440),
+                "paused" => out.paused = v.trim() == "1",
                 _ => {}
             }
         }
@@ -105,14 +109,19 @@ impl Settings {
             .map(|c| sanitize(&c.display))
             .unwrap_or_default();
         let out = format!(
-            "AISET1\nenabled\t{}\ndefault\t{}\nrotate\t{}\nmode\t{}\nminutes\t{}\n",
+            "AISET1\nenabled\t{}\ndefault\t{}\nrotate\t{}\nmode\t{}\nminutes\t{}\npaused\t{}\n",
             names.join("|"),
             default,
             if self.rotate { 1 } else { 0 },
             self.mode,
-            self.minutes
+            self.minutes,
+            if self.paused { 1 } else { 0 }
         );
-        let _ = std::fs::write(exe_dir().join("settings.dat"), out);
+        let path = exe_dir().join("settings.dat");
+        let tmp = path.with_extension("dat.tmp");
+        if std::fs::write(&tmp, out).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
     }
 }
 
@@ -193,7 +202,7 @@ unsafe fn draw_check(hdc: HDC, r: &RECT, on: bool, a: &App) {
     fill_round(
         hdc,
         &rc(sq.left + 1, sq.top + 1, sq.right - 1, sq.bottom - 1),
-        if on { a.brushes.accent } else { a.brushes.white },
+        if on { a.brushes.accent } else { a.brushes.card },
         4,
     );
     if on {
@@ -214,7 +223,7 @@ unsafe fn draw_radio(hdc: HDC, r: &RECT, on: bool, a: &App) {
     fill_round(
         hdc,
         &rc(c.left + 4, c.top + 4, c.right - 4, c.bottom - 4),
-        a.brushes.white,
+        a.brushes.card,
         7,
     );
     if on {
@@ -287,6 +296,9 @@ unsafe fn paint(a: &App, dst: HDC, w: i32, h: i32) {
         rgb(96, 112, 142),
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
+    if d.hover == 4 {
+        fill_round(hdc, &chk_rotate(), a.brushes.soft, 8);
+    }
     text(
         hdc,
         "自动定期轮换显示",
@@ -304,6 +316,12 @@ unsafe fn paint(a: &App, dst: HDC, w: i32, h: i32) {
         rgb(96, 112, 142),
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
+    if d.hover == 5 {
+        fill_round(hdc, &opt_order(), a.brushes.soft, 8);
+    }
+    if d.hover == 6 {
+        fill_round(hdc, &opt_random(), a.brushes.soft, 8);
+    }
     draw_radio(hdc, &opt_order(), d.mode == 0, a);
     text(
         hdc,
@@ -339,6 +357,9 @@ unsafe fn paint(a: &App, dst: HDC, w: i32, h: i32) {
         DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX,
     );
 
+    if d.hover == 8 {
+        fill_round(hdc, &chk_autostart(), a.brushes.soft, 8);
+    }
     line_rect(hdc, &rc(PAD, 634, 520, 635), a.brushes.line);
     text(
         hdc,
@@ -492,7 +513,7 @@ pub fn open(parent: HWND) {
 }
 
 /// 把设置窗口里的编辑结果写回 App。
-pub fn apply_settings(a: &mut App) {
+fn apply_settings(a: &mut App) {
     let autostart = a.dlg.as_ref().map(|d| d.autostart).unwrap_or(false);
     autostart::set_enabled(autostart);
     let (mut enabled, default_idx, rotate, mode, minutes, default_changed) = {
@@ -521,11 +542,11 @@ pub fn apply_settings(a: &mut App) {
             default_idx != d.default_idx,
         )
     };
-    if !enabled.iter().any(|&x| x) {
-        enabled[default_idx] = true;
-    }
+    // 默认立绘必须可见；chars 为空（无立绘资源）时安全跳过，避免越界 panic
     if !enabled.get(default_idx).copied().unwrap_or(false) {
-        enabled[default_idx] = true;
+        if let Some(e) = enabled.get_mut(default_idx) {
+            *e = true;
+        }
     }
     let s = Settings {
         enabled,
@@ -533,6 +554,7 @@ pub fn apply_settings(a: &mut App) {
         rotate,
         mode,
         minutes,
+        paused: a.paused,
     };
     s.save(&a.chars);
     a.settings = s;
@@ -563,7 +585,10 @@ pub fn close(apply: bool) {
     // DestroyWindow 已同步派发 WM_DESTROY，此处再兜底清理状态
     app().dlg = None;
     let a = app();
-    unsafe { SetForegroundWindow(a.hwnd) };
+    // 主窗口可能隐藏到托盘，只有可见时才需要把前台焦点还回去
+    if unsafe { IsWindowVisible(a.hwnd) } != 0 {
+        unsafe { SetForegroundWindow(a.hwnd) };
+    }
 }
 
 // ---------------------------------------------------------------- 立绘轮换
@@ -574,6 +599,11 @@ pub fn maybe_rotate(a: &mut App) {
         return;
     }
     let t = now();
+    // 系统时间被调早时重置计时基准，避免长时间无法轮换
+    if t < a.last_rotate {
+        a.last_rotate = t;
+        return;
+    }
     if t - a.last_rotate < a.settings.minutes as i64 * 60 {
         return;
     }
@@ -718,11 +748,23 @@ fn set_all(on: bool) {
                 *e = true;
             }
         } else {
-            let def = d.default_idx;
-            for e in &mut d.enabled {
-                *e = false;
+            // 保留下拉框当前选中的立绘，而不是打开设置窗口时的旧默认值
+            let sel = unsafe { SendMessageW(d.combo_default, CB_GETCURSEL, 0, 0) };
+            let def = if sel >= 0 {
+                d.default_indices
+                    .get(sel as usize)
+                    .copied()
+                    .unwrap_or(d.default_idx)
+            } else {
+                d.default_idx
+            };
+            if def < d.enabled.len() {
+                d.default_idx = def;
+                for e in &mut d.enabled {
+                    *e = false;
+                }
+                d.enabled[def] = true;
             }
-            d.enabled[def] = true;
         }
     }
     rebuild_default_combo(a);
@@ -809,7 +851,7 @@ pub unsafe extern "system" fn proc(
             let hdc = wp as HDC;
             SetBkColor(hdc, rgb(255, 255, 255));
             SetTextColor(hdc, rgb(44, 60, 92));
-            a.brushes.white as isize
+            a.brushes.card as isize
         }
         WM_MOUSEMOVE => {
             let (x, y) = (mouse_x(lp), mouse_y(lp));

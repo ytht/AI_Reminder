@@ -4,7 +4,7 @@ use crate::settings::{Dialog, Settings};
 use crate::util::{now, rgb, seed_rng, wide};
 use std::collections::VecDeque;
 use windows_sys::Win32::Foundation::{HWND, HINSTANCE};
-use windows_sys::Win32::Graphics::Gdi::{CreateFontW, CreateSolidBrush, HBRUSH, HFONT};
+use windows_sys::Win32::Graphics::Gdi::{CreateFontW, CreateSolidBrush, HBRUSH, HBITMAP, HFONT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HICON, WM_APP};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -54,7 +54,6 @@ pub struct Fonts {
 }
 
 pub struct Brushes {
-    pub white: HBRUSH,
     pub card: HBRUSH,
     pub card_sel: HBRUSH,
     pub accent: HBRUSH,
@@ -72,12 +71,21 @@ pub struct Controls {
     pub combo_char: HWND,
 }
 
+/// 主窗口静态背景缓存（渐变 + 柔光底板 + 立绘），避免每秒时钟重绘时重复绘制。
+pub struct BgCache {
+    pub bmp: HBITMAP,
+    pub w: i32,
+    pub h: i32,
+    pub char_index: usize,
+}
+
 pub struct App {
     pub hinst: HINSTANCE,
     pub hwnd: HWND,
     pub popup: HWND,
     pub fonts: Fonts,
     pub brushes: Brushes,
+    pub bg_cache: Option<BgCache>,
     pub ctl: Controls,
     /// 组合框项的宽字符串必须长期存活，避免控件持有悬垂指针
     pub type_labels: Vec<Vec<u16>>,
@@ -126,7 +134,6 @@ impl App {
             btn: make_font(16, true),
         };
         let brushes = Brushes {
-            white: unsafe { CreateSolidBrush(rgb(255, 255, 255)) },
             card: unsafe { CreateSolidBrush(rgb(255, 255, 255)) },
             card_sel: unsafe { CreateSolidBrush(rgb(232, 240, 255)) },
             accent: unsafe { CreateSolidBrush(rgb(79, 124, 247)) },
@@ -147,6 +154,7 @@ impl App {
             popup: std::ptr::null_mut(),
             fonts,
             brushes,
+            bg_cache: None,
             ctl: Controls {
                 combo_type: std::ptr::null_mut(),
                 edit_time: std::ptr::null_mut(),
@@ -168,7 +176,7 @@ impl App {
             hover: -1,
             mode: 0,
             status: "提示：关闭窗口只会最小化到任务栏，右键托盘图标可退出".to_string(),
-            paused: false,
+            paused: settings.paused,
             queue: VecDeque::new(),
             popup_text: String::new(),
             popup_alpha: 0,

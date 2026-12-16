@@ -1,9 +1,9 @@
 // 关于窗口：显示版本号、基本信息与项目地址
 use crate::app::app;
-use crate::gfx::{button, text, vertical_gradient};
+use crate::gfx::{button, line_rect, text, vertical_gradient};
 use crate::util::{mouse_x, mouse_y, null, pt_in, rc, rgb, wide};
 use crate::version::VERSION;
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -49,7 +49,7 @@ fn paint(a: &crate::app::App, dst: HDC, w: i32, h: i32) {
             rgb(79, 124, 247),
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        line_rect_alias(hdc, &rc(PAD, 132, SW - PAD, 133), a.brushes.line);
+        line_rect(hdc, &rc(PAD, 132, SW - PAD, 133), a.brushes.line);
         text(
             hdc,
             "一个轻量的桌面定时提醒工具。\n纯 Rust + Win32 编写，立绘内嵌，单文件运行。\n\n提醒、设置与数据都保存在程序同目录。",
@@ -83,7 +83,7 @@ fn paint(a: &crate::app::App, dst: HDC, w: i32, h: i32) {
         } else {
             a.brushes.accent
         };
-        line_rect_alias(hdc, &rc(PAD, 270, PAD + extent.cx, 271), underline);
+        line_rect(hdc, &rc(PAD, 270, PAD + extent.cx, 271), underline);
 
         button(a, hdc, &btn_close(), "关闭", 1, a.about_hover);
 
@@ -92,11 +92,6 @@ fn paint(a: &crate::app::App, dst: HDC, w: i32, h: i32) {
         DeleteObject(bmp as HGDIOBJ);
         DeleteDC(hdc);
     }
-}
-
-// 避免与 gfx::line_rect 命名重复的小封装
-unsafe fn line_rect_alias(hdc: HDC, r: &RECT, brush: HBRUSH) {
-    FillRect(hdc, r, brush);
 }
 
 /// 用系统默认浏览器打开项目主页
@@ -185,7 +180,8 @@ fn close() {
     a.about_parent = null();
     a.about_hover = false;
     a.about_link_hover = false;
-    if !a.hwnd.is_null() {
+    // 主窗口可能隐藏到托盘，只有可见时才需要把前台焦点还回去
+    if !a.hwnd.is_null() && unsafe { IsWindowVisible(a.hwnd) } != 0 {
         unsafe { SetForegroundWindow(a.hwnd) };
     }
 }
@@ -220,7 +216,11 @@ pub unsafe extern "system" fn proc(
             0
         }
         WM_SETCURSOR => {
-            if app().about_link_hover {
+            // 按当前光标位置实时判断，避免鼠标快速移出后手型光标残留
+            let mut pt: POINT = std::mem::zeroed();
+            GetCursorPos(&mut pt);
+            ScreenToClient(hwnd, &mut pt);
+            if pt_in(&link_rect(), pt.x, pt.y) {
                 SetCursor(LoadCursorW(null(), IDC_HAND));
                 return 1;
             }

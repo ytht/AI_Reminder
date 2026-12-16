@@ -28,7 +28,9 @@ fn main() {
         // 单实例：已有实例在运行时，唤起它并退出
         let existing = FindWindowW(cls.as_ptr(), std::ptr::null());
         if !existing.is_null() {
-            SendMessageW(existing, WM_SHOW_APP, 0, 0);
+            // 带超时，避免旧实例卡死时把新实例也一起挂住
+            let mut result: usize = 0;
+            SendMessageTimeoutW(existing, WM_SHOW_APP, 0, 0, SMTO_ABORTIFHUNG, 500, &mut result);
             return;
         }
 

@@ -16,6 +16,7 @@ capture.py
 
 # 本地工具数据（工作日志、个人偏好等）
 /.workbuddy/
+/.workbuddy-ai/
 
 # 编辑器 / 操作系统
 .vscode/

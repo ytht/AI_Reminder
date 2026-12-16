@@ -56,7 +56,7 @@ pub fn create(hinst: windows_sys::Win32::Foundation::HINSTANCE) -> HWND {
 
 unsafe fn draw(a: &App, hdc: HDC) {
     FillRect(hdc, &rc(0, 0, PW, PH), a.brushes.magenta);
-    fill_round(hdc, &rc(1, 1, PW - 1, PH - 1), a.brushes.white, 18);
+    fill_round(hdc, &rc(1, 1, PW - 1, PH - 1), a.brushes.card, 18);
     fill_round(hdc, &rc(10, 8, PW - 10, 14), a.brushes.accent, 3);
 
     if let Some(img) = &a.img {
@@ -100,7 +100,7 @@ unsafe fn draw(a: &App, hdc: HDC) {
     );
 }
 
-pub fn pump() {
+fn pump() {
     pump_with(app());
 }
 
@@ -142,10 +142,10 @@ pub fn enqueue(texts: Vec<String>) {
 }
 
 fn close(snooze: bool) {
-    let text = {
+    {
         let a = app();
-        let t = a.popup_text.clone();
         if snooze {
+            let t = a.popup_text.clone();
             a.store.snooze(&t, 5);
         }
         unsafe {
@@ -155,9 +155,7 @@ fn close(snooze: bool) {
         }
         a.popup_open = false;
         a.popup_hover = -1;
-        t
-    };
-    let _ = text;
+    }
     pump();
 }
 

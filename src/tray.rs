@@ -1,8 +1,18 @@
 use crate::app::{App, ID_EXIT, ID_PAUSE, ID_QUICK, ID_SETTINGS, ID_SHOW, WM_TRAY};
 use crate::util::wide;
+use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
+
+/// Explorer 重启后系统广播的 "TaskbarCreated" 消息 ID，用于重新添加托盘图标。
+pub fn taskbar_created_msg() -> u32 {
+    *TASKBAR_CREATED.get_or_init(|| unsafe {
+        RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())
+    })
+}
 
 fn base(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut n = NOTIFYICONDATAW::default();
@@ -20,8 +30,8 @@ pub fn add(app: &mut App) {
     let tip = wide("AI 娘 · 定时提醒");
     let len = tip.len().min(n.szTip.len());
     n.szTip[..len].copy_from_slice(&tip[..len]);
-    unsafe { Shell_NotifyIconW(NIM_ADD, &n) };
-    app.tray_added = true;
+    let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &n) };
+    app.tray_added = ok != 0;
 }
 
 pub fn remove(hwnd: HWND) {
@@ -80,6 +90,8 @@ pub fn popup_menu(app: &App) -> u32 {
             std::ptr::null(),
         );
         DestroyMenu(h);
+        // 托盘菜单的经典配套：让菜单失焦后能立刻响应下一次右键
+        PostMessageW(app.hwnd, WM_NULL, 0, 0);
         cmd as u32
     }
 }
